@@ -1,0 +1,59 @@
+name: index0
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: index0-postgres
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB: index0
+      POSTGRES_USER: index0
+      POSTGRES_PASSWORD: ${INDEX0_DB_PASSWORD}
+    volumes:
+      - index0_postgres_data:/var/lib/postgresql/data
+    networks:
+      - index0_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U index0 -d index0"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: index0-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${INDEX0_REDIS_PASSWORD}
+    ports:
+      - "127.0.0.1:6379:6379"
+    environment:
+      REDISCLI_AUTH: ${INDEX0_REDIS_PASSWORD}
+    volumes:
+      - index0_redis_data:/data
+    networks:
+      - index0_network
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  index0_postgres_data:
+    name: index0_postgres_data
+  index0_redis_data:
+    name: index0_redis_data
+
+networks:
+  index0_network:
+    name: index0_network
+    driver: bridge

@@ -1,0 +1,140 @@
+name: INDEX_0 CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Python / uv)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python from backend/.python-version
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: backend/.python-version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+
+      - name: Install locked backend dependencies
+        working-directory: backend
+        run: uv sync --locked
+
+      - name: Verify Python, Ruff, and pytest versions
+        working-directory: backend
+        run: |
+          uv run python --version
+          uv run ruff --version
+          uv run pytest --version
+
+      - name: Run Ruff lint when Python source files exist
+        working-directory: backend
+        run: |
+          if find . -path "./.venv" -prune -o -type f -name "*.py" -print | grep -q .; then
+            uv run ruff check .
+          else
+            echo "No Python source files found yet; skipping Ruff lint."
+          fi
+
+      - name: Run pytest when test files exist
+        working-directory: backend
+        run: |
+          if [ -d "tests" ] && find tests -type f \( -name "test_*.py" -o -name "*_test.py" \) | grep -q .; then
+            uv run pytest
+          else
+            echo "No pytest test files found yet; skipping pytest."
+          fi
+
+  monorepo:
+    name: Monorepo (pnpm / Turborepo)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Reads pnpm@9.15.9 from root package.json "packageManager" field
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install root workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify Node, pnpm, Turborepo, and TypeScript versions
+        run: |
+          node --version
+          pnpm --version
+          pnpm exec turbo --version
+          pnpm exec tsc --version
+
+      - name: Validate root package.json, turbo.json, and workspace config
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.name !== "index-0" || pkg.private !== true) {
+              throw new Error("Invalid root package.json metadata");
+            }
+            const turbo = JSON.parse(fs.readFileSync("turbo.json", "utf8"));
+            for (const task of ["build", "lint", "test", "dev"]) {
+              if (!turbo.tasks || !turbo.tasks[task]) {
+                throw new Error(`Missing turbo task: ${task}`);
+              }
+            }
+            const ws = fs.readFileSync("pnpm-workspace.yaml", "utf8");
+            if (!ws.includes("apps/*") || !ws.includes("packages/*")) {
+              throw new Error("pnpm-workspace.yaml must include apps/* and packages/*");
+            }
+            console.log("Root monorepo configuration validated.");
+          '
+          pnpm list -r --depth -1
+
+  docker-compose:
+    name: Docker Compose Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose syntax
+        env:
+          INDEX0_DB_PASSWORD: ci_placeholder_db_password
+          INDEX0_REDIS_PASSWORD: ci_placeholder_redis_password
+        run: docker compose -p index0 -f infrastructure/docker/docker-compose.yml config --quiet
+
+  hygiene:
+    name: Repository Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify .env.example exists and .env is not tracked
+        run: |
+          test -f .env.example
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "ERROR: .env must not be tracked by Git." >&2
+            exit 1
+          fi
+          git check-ignore -q .env
+          echo "Repository hygiene verified: .env.example present and .env untracked/ignored."
