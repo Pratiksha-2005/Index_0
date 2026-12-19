@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, UnauthorizedError
-from app.core.jwt import TokenType
+from app.core.jwt import TokenType, verify_access_token_for_logout
 from app.core.security import (
     create_access_token,
     create_refresh_token,
@@ -130,12 +130,13 @@ async def logout_user(
     refresh_token: str,
     access_token: str | None = None,
 ) -> None:
-    """Verify and revoke the refresh token and, if provided, matching-user access token."""
+    """Verify and revoke the refresh token and, if un-expired, matching access token."""
     refresh_claims = verify_refresh_token(refresh_token)
 
     access_claims = None
+    access_expired = False
     if access_token is not None:
-        access_claims = verify_access_token(access_token)
+        access_claims, access_expired = verify_access_token_for_logout(access_token)
         if access_claims["sub"] != refresh_claims["sub"]:
             raise UnauthorizedError("Access and refresh tokens do not belong to the same user.")
 
@@ -146,7 +147,7 @@ async def logout_user(
         exp=refresh_claims["exp"],
     )
 
-    if access_claims is not None:
+    if access_claims is not None and not access_expired:
         await revoke_token(
             redis_client,
             jti=access_claims["jti"],

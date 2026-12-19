@@ -119,6 +119,7 @@ def decode_token(
     *,
     secret_key: str | None = None,
     algorithms: list[str] | None = None,
+    verify_exp: bool = True,
 ) -> dict[str, Any]:
     """Decode and validate a JWT signature, expiration, subject, and token type."""
     if not token or not isinstance(token, str):
@@ -132,12 +133,20 @@ def decode_token(
             token,
             key,
             algorithms=allowed_algorithms,
-            options={"require_exp": True, "require_sub": True},
+            options={
+                "require_exp": verify_exp,
+                "require_sub": True,
+                "verify_exp": verify_exp,
+            },
         )
     except ExpiredSignatureError as exc:
         raise UnauthorizedError("Authentication token has expired.") from exc
     except JWTError as exc:
         raise UnauthorizedError("Invalid authentication token.") from exc
+
+    exp = payload.get("exp")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        raise UnauthorizedError("Invalid authentication token.")
 
     subject = payload.get("sub")
     if not isinstance(subject, str) or not subject.strip():
@@ -189,3 +198,25 @@ def verify_refresh_token(
         secret_key=secret_key,
         algorithms=algorithms,
     )
+
+
+def verify_access_token_for_logout(
+    token: str,
+    *,
+    secret_key: str | None = None,
+    algorithms: list[str] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Decode an access token for logout while preserving signature/type checks.
+
+    Returns ``(claims, is_expired)`` so logout can revoke a matching valid
+    refresh token even if the caller's access token has already expired.
+    """
+    claims = decode_token(
+        token,
+        expected_type=TokenType.ACCESS,
+        secret_key=secret_key,
+        algorithms=algorithms,
+        verify_exp=False,
+    )
+    is_expired = float(claims["exp"]) <= datetime.now(UTC).timestamp()
+    return claims, is_expired

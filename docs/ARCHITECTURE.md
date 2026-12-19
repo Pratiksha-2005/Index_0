@@ -1,7 +1,7 @@
 # INDEX_0 — System Architecture
 
-> **Status:** Phase 0 Foundation  
-> **Conventions:** This document separates **Confirmed (Implemented in Phase 0)** components from **Planned** and **TBD** components.
+> **Status:** Phase 2 Web Control Plane & BFF Foundation Implemented  
+> **Conventions:** This document separates **Confirmed (Implemented in Phases 0–2)** components from **Planned** and **TBD** components.
 
 ---
 
@@ -18,7 +18,7 @@ INDEX_0 uses a unified monorepo rooted at `Index_0/` combining:
 Index_0/
 ├── .github/workflows/ci.yml      # Confirmed: Phase 0 GitHub Actions CI workflow
 ├── apps/
-│   ├── web/                      # Planned: Next.js web platform (currently empty)
+│   ├── web/                      # Confirmed: Next.js 15 web control plane + BFF
 │   ├── extension/                # Planned: TypeScript browser extension (currently empty)
 │   └── cli/                      # Planned: Python CLI application (currently empty)
 ├── backend/
@@ -26,16 +26,16 @@ Index_0/
 │   ├── .python-version           # Confirmed: Pinned to 3.13.9
 │   ├── uv.lock                   # Confirmed: Locked backend dependency graph
 │   ├── app/
-│   │   ├── core/                 # Planned: App settings, security, core utilities
-│   │   ├── api/v1/endpoints/     # Planned: FastAPI v1 route handlers
-│   │   ├── db/                   # Planned: SQLAlchemy & Redis clients
-│   │   ├── modules/              # Planned: Domain modules
+│   │   ├── core/                 # Confirmed: App settings, logging, exceptions, password/JWT security
+│   │   ├── api/v1/endpoints/     # Confirmed: FastAPI v1 health, auth, organization, and project routes
+│   │   ├── db/                   # Confirmed: SQLAlchemy Base/sessions & lazy async Redis client
+│   │   ├── modules/              # Confirmed: users, auth, organizations, projects modules
 │   │   ├── agents/               # Planned: AI agent orchestration
 │   │   ├── engines/              # Planned: Security, vulnerability & review engines
 │   │   ├── workers/              # Planned: Asynchronous background workers
 │   │   └── observability/        # Planned: Telemetry, tracing & metrics
-│   ├── migrations/               # Planned: Alembic migrations
-│   └── tests/eval-corpus/        # Planned: Test suites & evaluation corpus
+│   ├── migrations/               # Confirmed: Alembic migrations (0001–0003)
+│   └── tests/                    # Confirmed: Backend unit, API, CORS & tenant-isolation tests
 ├── packages/
 │   ├── api-contracts/            # Planned: Shared API contracts (currently empty)
 │   ├── shared-types/             # Planned: Shared TypeScript types (currently empty)
@@ -57,10 +57,10 @@ Index_0/
 
 ```mermaid
 flowchart TD
-    subgraph Clients["Client Applications (Planned)"]
-        Web["apps/web (Next.js)"]
-        Ext["apps/extension (TypeScript / WXT)"]
-        CLI["apps/cli (Python CLI)"]
+    subgraph Clients["Client Applications"]
+        Web["apps/web (Next.js UI + BFF Proxy - Confirmed)"]
+        Ext["apps/extension (TypeScript / WXT - Planned)"]
+        CLI["apps/cli (Python CLI - Planned)"]
     end
 
     subgraph Packages["Shared Packages (Planned)"]
@@ -68,21 +68,21 @@ flowchart TD
         Types["packages/shared-types"]
     end
 
-    subgraph Backend["backend/ (Python 3.13 / FastAPI - Phase 0 Deps Locked)"]
-        API["app/api/v1 (Planned)"]
-        Core["app/core & app/modules (Planned)"]
+    subgraph Backend["backend/ (Python 3.13 / FastAPI)"]
+        API["app/api/v1 (Health, Auth, Orgs, Projects - Confirmed)"]
+        Core["app/core & app/modules (Security, Auth, Orgs, Projects - Confirmed)"]
         Engines["app/engines (Security & Review - Planned)"]
         Agents["app/agents (Orchestration & Remediation - Planned)"]
         Workers["app/workers (Async Jobs - Planned)"]
-        DBLayer["app/db (SQLAlchemy + Redis - Planned)"]
+        DBLayer["app/db (SQLAlchemy + Redis - Confirmed)"]
     end
 
     subgraph Infra["infrastructure/docker/docker-compose.yml (Confirmed)"]
-        PG["index0-postgres (postgres:16-alpine, 5433:5432)"]
+        PG["index0-postgres (pgvector/pg16, 5433:5432)"]
         RD["index0-redis (redis:7-alpine, 127.0.0.1:6379:6379)"]
     end
 
-    Web --> API
+    Web -->|"Same-origin HttpOnly Cookie + CSRF -> Server BFF Bearer"| API
     Ext --> API
     CLI --> API
     Web -.-> Contracts
@@ -113,8 +113,8 @@ flowchart TD
 | **Backend Environment (`backend/pyproject.toml`, `backend/uv.lock`, `backend/.python-version`)** | **Confirmed** | Configures `index-0-backend` with `uv`, Hatchling, Python `3.13.9` (`requires-python >= 3.11`), Ruff, Pytest, FastAPI, SQLAlchemy, Alembic, `psycopg[binary]`, and `redis`. |
 | **Local Data Infrastructure (`infrastructure/docker/docker-compose.yml`)** | **Confirmed** | Runs isolated `index0-postgres` (`postgres:16-alpine`) and `index0-redis` (`redis:7-alpine`) containers on `index0_network` with dedicated named volumes. |
 | **CI Pipeline (`.github/workflows/ci.yml`)** | **Confirmed** | Validates backend `uv sync --locked`, root `pnpm install --frozen-lockfile`, Docker Compose syntax, and repository hygiene (`.env` untracked/ignored). |
-| **FastAPI Application (`backend/app/*`, `backend/migrations/*`, `backend/tests/*`)** | **Planned** | Will implement API routing, DB/Redis sessions, domain modules, security/review engines, AI agents, background workers, and Alembic migrations. |
-| **Next.js Website (`apps/web/`)** | **Planned** | Web dashboard and human-approval UI (`NEXT_PUBLIC_API_BASE_URL` placeholder configured in `.env.example`). |
+| **FastAPI Application (`backend/app/*`, `backend/migrations/*`, `backend/tests/*`)** | **Confirmed (Phase 1)** | Implements `/health`, JWT/Redis auth, organizations, memberships, projects, tenant isolation, Alembic migrations (`0001`–`0003`), and explicit CORS; engines/agents/workers remain **Planned**. |
+| **Next.js Website & BFF (`apps/web/`)** | **Confirmed (Phase 2)** | Next.js 15 App Router UI (`/register`, `/login`, `/dashboard`, `/dashboard/projects`) plus server-side BFF (`/api/v1/auth/*`, `/api/v1/[...path]`) using `HttpOnly` `SameSite=Lax` cookies, double-submit CSRF + `Origin` checks, and `INDEX0_BACKEND_API_URL`. |
 | **Browser Extension (`apps/extension/`)** | **Planned** | TypeScript browser extension (`WXT_API_BASE_URL` placeholder in `.env.example`; `.wxt/` output in `turbo.json` and `.gitignore`). |
 | **Python CLI (`apps/cli/`)** | **Planned** | Command-line interface for developer and CI workflows. |
 | **Shared Packages (`packages/*`)** | **Planned** | Shared API contracts, TypeScript domain types, ESLint config, and TSConfig presets across JS/TS apps. |

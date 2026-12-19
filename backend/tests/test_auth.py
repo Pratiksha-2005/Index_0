@@ -624,3 +624,150 @@ def test_redis_unavailable_fails_safely_for_auth_operations(
         json={"refresh_token": tokens["refresh_token"]},
     )
     assert logout_resp.status_code == 503
+
+
+def test_logout_with_expired_access_token_still_revokes_valid_refresh_token(
+    auth_client: tuple[TestClient, sessionmaker[Session]],
+    fake_redis: FakeAsyncRedis,
+) -> None:
+    """Expired access tokens must not block revocation of a valid refresh token."""
+    client, _ = auth_client
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Expired Access Logout",
+            "email": "expired.access@example.com",
+            "password": "StrongPassword!123",
+        },
+    )
+    user_id = reg.json()["id"]
+    tokens = client.post(
+        "/api/v1/auth/login",
+        json={"email": "expired.access@example.com", "password": "StrongPassword!123"},
+    ).json()
+
+    expired_access = create_access_token(
+        user_id,
+        expires_delta=timedelta(seconds=-30),
+        secret_key=TEST_JWT_SECRET,
+    )
+
+    assert (
+        client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {expired_access}"},
+        ).status_code
+        == 401
+    )
+
+    logout_resp = client.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": tokens["refresh_token"]},
+        headers={"Authorization": f"Bearer {expired_access}"},
+    )
+    assert logout_resp.status_code == 204
+    assert any(k.startswith("auth:revoked:refresh:") for k in fake_redis.store)
+
+    refresh_after = client.post(
+        "/api/v1/auth/refresh",
+        json={"refresh_token": tokens["refresh_token"]},
+    )
+    assert refresh_after.status_code == 401
+
+
+def test_logout_with_invalid_access_token_rejects_and_preserves_security(
+    auth_client: tuple[TestClient, sessionmaker[Session]],
+    fake_redis: FakeAsyncRedis,
+) -> None:
+    """Invalid signatures, wrong types, or mismatched user tokens must fail 401."""
+    client, _ = auth_client
+    user_a = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Valid User",
+            "email": "valida@example.com",
+            "password": "StrongPassword!123",
+        },
+    ).json()
+    user_b = client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Other User",
+            "email": "otherb@example.com",
+            "password": "StrongPassword!123",
+        },
+    ).json()
+    tokens_a = client.post(
+        "/api/v1/auth/login",
+        json={"email": "valida@example.com", "password": "StrongPassword!123"},
+    ).json()
+
+    wrong_secret_access = create_access_token(
+        user_a["id"],
+        secret_key="completely-different-signing-key-32b",
+    )
+    bad_sig_resp = client.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": tokens_a["refresh_token"]},
+        headers={"Authorization": f"Bearer {wrong_secret_access}"},
+    )
+    assert bad_sig_resp.status_code == 401
+
+    wrong_user_expired = create_access_token(
+        user_b["id"],
+        expires_delta=timedelta(seconds=-10),
+        secret_key=TEST_JWT_SECRET,
+    )
+    mismatch_resp = client.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": tokens_a["refresh_token"]},
+        headers={"Authorization": f"Bearer {wrong_user_expired}"},
+    )
+    assert mismatch_resp.status_code == 401
+    assert len(fake_redis.store) == 0
+
+
+def test_logout_repeated_calls_remain_idempotent(
+    auth_client: tuple[TestClient, sessionmaker[Session]],
+) -> None:
+    """Repeating /logout with the same valid tokens succeeds idempotently and stays revoked."""
+    client, _ = auth_client
+    client.post(
+        "/api/v1/auth/register",
+        json={
+            "full_name": "Repeat Logout",
+            "email": "repeat@example.com",
+            "password": "StrongPassword!123",
+        },
+    )
+    tokens = client.post(
+        "/api/v1/auth/login",
+        json={"email": "repeat@example.com", "password": "StrongPassword!123"},
+    ).json()
+
+    first = client.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": tokens["refresh_token"]},
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+    )
+    second = client.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": tokens["refresh_token"]},
+        headers={"Authorization": f"Bearer {tokens['access_token']}"},
+    )
+    assert first.status_code == 204
+    assert second.status_code == 204
+    assert (
+        client.post(
+            "/api/v1/auth/refresh",
+            json={"refresh_token": tokens["refresh_token"]},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {tokens['access_token']}"},
+        ).status_code
+        == 401
+    )
